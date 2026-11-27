@@ -1,0 +1,96 @@
+theory MemoryKeyRelease
+begin
+
+heuristic: i
+builtins: asymmetric-encryption, symmetric-encryption
+functions: vault_scope/3
+
+rule Configure_custody:
+  [ Fr(~domain), Fr(~image) ]
+  -->
+  [ !ApprovedRuntime(~domain, ~image), Out(<~domain, ~image>) ]
+
+rule Register_vault:
+  [ !ApprovedRuntime(domain, image), Fr(~person), Fr(~vault) ]
+  -->
+  [ !Vault(domain, ~person, ~vault), Out(<~person, ~vault>) ]
+
+rule Seal_vault_version:
+  let scope = vault_scope(person, vault, ~version)
+      vault_wrap = senc(<scope, ~vault_key>, ~data_key)
+  in
+  [ !Vault(domain, person, vault), Fr(~version), Fr(~kms_wrap), Fr(~data_key), Fr(~vault_key) ]
+  --[ VaultSealed(domain, scope, ~data_key, ~vault_key) ]->
+  [ !VaultVersion(domain, scope, ~kms_wrap, vault_wrap)
+  , !KmsEnvelope(domain, scope, ~kms_wrap, ~data_key)
+  , Out(<scope, ~kms_wrap, vault_wrap>)
+  ]
+
+// The index represents a signed grant over the exact job body.
+rule Sign_memory_job:
+  [ !VaultVersion(domain, scope, kms_wrap, vault_wrap), Fr(~job), Fr(~endpoint), Fr(~grant) ]
+  --[ MemoryJobGranted(domain, ~job, ~endpoint, scope, kms_wrap, vault_wrap) ]->
+  [ !SignedJob(~grant, domain, ~job, ~endpoint, scope, kms_wrap, vault_wrap)
+  , Out(<~grant, ~job, ~endpoint, scope, kms_wrap, vault_wrap>)
+  ]
+
+rule Start_enclave_job:
+  [ !ApprovedRuntime(domain, image)
+  , !SignedJob(grant, domain, job, endpoint, scope, kms_wrap, vault_wrap)
+  , In(<grant, job, endpoint, scope, kms_wrap, vault_wrap>)
+  , Fr(~recipient_key), Fr(~evidence)
+  ]
+  --[ RecipientAttested(domain, image, pk(~recipient_key)) ]->
+  [ !RecipientEvidence(~evidence, domain, image, pk(~recipient_key))
+  , AwaitKey(domain, job, endpoint, scope, kms_wrap, vault_wrap, ~recipient_key)
+  , Out(<~evidence, pk(~recipient_key)>)
+  ]
+
+rule Attest_other_image:
+  [ !ApprovedRuntime(domain, image), In(recipient), Fr(~evidence) ]
+  -->
+  [ !RecipientEvidence(~evidence, domain, 'other image', recipient), Out(~evidence) ]
+
+// KMS checks measurement and authenticated wrap context. It can return an
+// encrypted data key even when the enclave has authority for a different job.
+rule Kms_decrypt_for_recipient:
+  [ !ApprovedRuntime(domain, image)
+  , !RecipientEvidence(evidence, domain, image, recipient)
+  , !KmsEnvelope(domain, scope, kms_wrap, data_key)
+  , In(<evidence, recipient, scope, kms_wrap>)
+  ]
+  --[ KmsKeyReturned(domain, image, scope, recipient) ]->
+  [ Out(aenc(data_key, recipient)) ]
+
+rule Open_device_sealed_vault:
+  [ AwaitKey(domain, job, endpoint, scope, kms_wrap, senc(<scope, key>, data_key), recipient_key)
+  , In(aenc(data_key, pk(recipient_key)))
+  ]
+  --[ VaultOpened(domain, job, endpoint, scope, kms_wrap, senc(<scope, key>, data_key), key, pk(recipient_key)) ]->
+  [ ]
+
+lemma release_has_attested_recipient:
+  "All domain image scope recipient #release.
+     KmsKeyReturned(domain, image, scope, recipient) @ release
+     ==> Ex #attest. RecipientAttested(domain, image, recipient) @ attest & attest < release"
+
+lemma vault_open_has_exact_job_grant:
+  "All domain job endpoint scope kms_wrap vault_wrap key recipient #open.
+     VaultOpened(domain, job, endpoint, scope, kms_wrap, vault_wrap, key, recipient) @ open
+     ==> Ex #grant. MemoryJobGranted(domain, job, endpoint, scope, kms_wrap, vault_wrap) @ grant
+                  & grant < open"
+
+lemma host_cannot_learn_memory_keys:
+  "All domain scope data_key vault_key #seal.
+     VaultSealed(domain, scope, data_key, vault_key) @ seal
+     ==> not (Ex #learn. K(data_key) @ learn) & not (Ex #read. K(vault_key) @ read)"
+
+lemma authorized_vault_can_open:
+  exists-trace
+  "Ex domain image job endpoint scope kms_wrap vault_wrap key recipient #grant #release #open.
+     MemoryJobGranted(domain, job, endpoint, scope, kms_wrap, vault_wrap) @ grant
+     & KmsKeyReturned(domain, image, scope, recipient) @ release
+     & VaultOpened(domain, job, endpoint, scope, kms_wrap, vault_wrap, key, recipient) @ open
+     & grant < release & release < open"
+
+end

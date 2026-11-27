@@ -1,0 +1,129 @@
+theory AgentKeyPackage
+begin
+
+heuristic: i
+functions: key_package/4
+
+rule Install_policy:
+  [ Fr(~policy) ]
+  -->
+  [ !Policy(~policy), Out(~policy) ]
+
+rule Publish_measurement_interval:
+  [ !Policy(policy), Fr(~image), Fr(~interval) ]
+  -->
+  [ !MeasurementInterval(policy, ~image, ~interval)
+  , Out(<~image, ~interval>)
+  ]
+
+rule Register_agent_participant:
+  [ !Policy(policy), Fr(~person) ]
+  -->
+  [ !AgentParticipant(policy, ~person), Out(~person) ]
+
+rule Enroll_agent_device:
+  [ !AgentParticipant(policy, person), Fr(~device), Fr(~leaf) ]
+  -->
+  [ !AgentDevice(policy, person, ~device, ~leaf)
+  , !EnrolledDevice(policy, person, ~device)
+  , Out(<~device, ~leaf>)
+  ]
+
+// The private index models a valid Nitro signature over the exact fields.
+// The network can present the proof with an independent package or MLS leaf.
+rule Issue_key_package:
+  let exact = key_package(person, device, leaf, ~payload)
+  in
+  [ !MeasurementInterval(policy, image, interval)
+  , !AgentDevice(policy, person, device, leaf)
+  , Fr(~payload), Fr(~proof)
+  ]
+  --[ PackageIssued(policy, image, interval, person, device, leaf, exact) ]->
+  [ !SignedEvidence(~proof, policy, image, interval, 'agent', person, device, exact)
+  , Out(~proof), Out(~payload)
+  ]
+
+rule Issue_other_measurement_evidence:
+  [ !Policy(policy), In(<interval, person, device, exact>), Fr(~proof) ]
+  -->
+  [ !SignedEvidence(~proof, policy, 'other image', interval, 'agent', person, device, exact)
+  , Out(~proof)
+  ]
+
+rule Retire_measurement:
+  [ !MeasurementInterval(policy, image, interval) ]
+  --[ MeasurementRetired(policy, image, interval) ]->
+  [ ]
+
+rule Observe_measurement_revocation:
+  [ !MeasurementInterval(policy, image, interval) ]
+  --[ MeasurementRevoked(policy, image, interval) ]->
+  [ ]
+
+rule Observe_device_revocation:
+  [ !AgentDevice(policy, person, device, leaf) ]
+  --[ DeviceRevoked(policy, person, device) ]->
+  [ ]
+
+rule Admit_mls_leaf:
+  let exact = key_package(person, device, leaf, payload)
+  in
+  [ !MeasurementInterval(policy, image, interval)
+  , !EnrolledDevice(policy, person, device)
+  , !SignedEvidence(proof, policy, image, interval, 'agent', person, device, exact)
+  , In(proof), In(<person, device, leaf, payload>)
+  , In(<'MLS leaf', person, device, leaf>)
+  ]
+  --[ MeasurementReadAsAllowed(policy, image, interval)
+    , DeviceReadAsActive(policy, person, device)
+    , LeafAdmitted(policy, image, interval, person, device, leaf, exact)
+    ]->
+  [ ]
+
+// The interval abstracts the trusted clock in the signed Nitro document.
+restriction Issuance_time_in_interval:
+  "All policy image interval person device leaf exact #issue #retire.
+     PackageIssued(policy, image, interval, person, device, leaf, exact) @ issue
+     & MeasurementRetired(policy, image, interval) @ retire
+     ==> issue < retire"
+
+// These restrictions describe the status returned by a current local read.
+restriction Observed_measurement_status:
+  "All policy image interval #revoke #read.
+     MeasurementRevoked(policy, image, interval) @ revoke
+     & MeasurementReadAsAllowed(policy, image, interval) @ read
+     ==> read < revoke"
+
+restriction Observed_device_status:
+  "All policy person device #revoke #read.
+     DeviceRevoked(policy, person, device) @ revoke
+     & DeviceReadAsActive(policy, person, device) @ read
+     ==> read < revoke"
+
+lemma admitted_leaf_has_exact_origin:
+  "All policy image interval person device leaf exact #admit.
+     LeafAdmitted(policy, image, interval, person, device, leaf, exact) @ admit
+     ==> Ex #issue. PackageIssued(policy, image, interval, person, device, leaf, exact) @ issue
+                  & issue < admit"
+
+lemma revoked_measurement_cannot_admit:
+  "All policy image interval person device leaf exact #revoke #admit.
+     MeasurementRevoked(policy, image, interval) @ revoke
+     & LeafAdmitted(policy, image, interval, person, device, leaf, exact) @ admit
+     ==> admit < revoke"
+
+lemma revoked_device_cannot_admit:
+  "All policy image interval person device leaf exact #revoke #admit.
+     DeviceRevoked(policy, person, device) @ revoke
+     & LeafAdmitted(policy, image, interval, person, device, leaf, exact) @ admit
+     ==> admit < revoke"
+
+lemma retired_evidence_can_admit:
+  exists-trace
+  "Ex policy image interval person device leaf exact #issue #retire #admit.
+     PackageIssued(policy, image, interval, person, device, leaf, exact) @ issue
+     & MeasurementRetired(policy, image, interval) @ retire
+     & LeafAdmitted(policy, image, interval, person, device, leaf, exact) @ admit
+     & issue < retire & retire < admit"
+
+end

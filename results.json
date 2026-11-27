@@ -1,0 +1,107 @@
+{
+  "tools": {
+    "tamarin-prover": "1.12.0",
+    "maude": "3.5.1"
+  },
+  "totals": {
+    "proved": 11,
+    "witnessed": 4,
+    "refuted": 0,
+    "unresolved": 0
+  },
+  "models": [
+    {
+      "model": "models/agent_key_package.spthy",
+      "sha256": "19148158465f3618f5bafbeab25857059ad4796cb1654160a17207145ea0e45f",
+      "claims": [
+        {
+          "name": "admitted_leaf_has_exact_origin",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "revoked_measurement_cannot_admit",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "revoked_device_cannot_admit",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "retired_evidence_can_admit",
+          "kind": "exists-trace",
+          "status": "witnessed"
+        }
+      ]
+    },
+    {
+      "model": "models/authenticated_rejoin.spthy",
+      "sha256": "74e414e23631c6c3a21e85206f8133b2996205406160bc108561c9b69d45bf82",
+      "claims": [
+        {
+          "name": "publication_matches_authorization",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "one_successor_per_source_epoch",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "publication_requires_live_authority",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "retry_returns_exact_publication",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "earlier_epoch_content_stays_secret",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "human_rejoin_can_retry",
+          "kind": "exists-trace",
+          "status": "witnessed"
+        },
+        {
+          "name": "agent_rejoin_gets_successor_key",
+          "kind": "exists-trace",
+          "status": "witnessed"
+        }
+      ]
+    },
+    {
+      "model": "models/memory_key_release.spthy",
+      "sha256": "2c48d6545e78fa0927ede2e3e3ec58add7245b31abc25b7eb773442475b4d1e5",
+      "claims": [
+        {
+          "name": "release_has_attested_recipient",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "vault_open_has_exact_job_grant",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "host_cannot_learn_memory_keys",
+          "kind": "all-traces",
+          "status": "proved"
+        },
+        {
+          "name": "authorized_vault_can_open",
+          "kind": "exists-trace",
+          "status": "witnessed"
+        }
+      ]
+    }
+  ]
+}

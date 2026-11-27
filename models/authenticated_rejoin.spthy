@@ -1,0 +1,159 @@
+theory AuthenticatedRejoin
+begin
+
+heuristic: i
+builtins: hashing, symmetric-encryption
+
+functions: group_info/4, join_control/9, roster_after/5
+
+// Each group instance starts at one arbitrary recoverable source epoch.
+rule Create_recoverable_group:
+  [ Fr(~thread), Fr(~epoch), Fr(~record), Fr(~roster), Fr(~person), Fr(~agent)
+  , Fr(~past_key), Fr(~past_message)
+  ]
+  --[ EarlierEpoch(~thread, ~epoch, ~past_key, ~past_message) ]->
+  [ CurrentGroup(~epoch, ~thread, ~roster, ~record)
+  , !PublicGroup(~thread, ~epoch, ~roster, ~record)
+  , Member(~person, ~thread, 'human'), !EligibleEndpoint(~thread, ~person, 'human')
+  , Member(~agent, ~thread, 'agent'), !EligibleEndpoint(~thread, ~agent, 'agent')
+  , Out(<group_info(~thread, ~epoch, ~roster, ~record), ~person, ~agent>)
+  , Out(senc(<'MLS application data', ~thread, ~epoch, ~past_message>, ~past_key))
+  ]
+
+// Enrollment supplies a fresh human device or a scoped, attested Jex endpoint.
+rule Enroll_replacement:
+  [ !EligibleEndpoint(thread, person, role), Fr(~device), Fr(~key) ]
+  -->
+  [ !EndpointKey(thread, person, role, ~device, ~key)
+  , DeviceActive(~device, thread, person, role, ~key)
+  , Out(<thread, person, role, ~device, ~key>)
+  ]
+
+rule Remove_participant:
+  [ Member(person, thread, role) ]
+  --[ ParticipantRemoved(thread, person, role) ]->
+  [ ]
+
+rule Revoke_device:
+  [ DeviceActive(device, thread, person, role, key) ]
+  --[ DeviceRevoked(thread, device) ]->
+  [ ]
+
+// A retained snapshot can supply a reservation. Publication checks current state.
+rule Authorize_external_join:
+  let target = h(roster_after(roster, person, role, device, key))
+      source = h(group_info(thread, epoch, roster, record))
+      control = join_control(thread, epoch, source, target, person, role, device, key, ~reference)
+  in
+  [ !PublicGroup(thread, epoch, roster, record)
+  , !EndpointKey(thread, person, role, device, key)
+  , Fr(~reference)
+  ]
+  --[ JoinAuthorized(control) ]->
+  [ PendingJoin(thread, epoch, source, target, person, role, device, key, ~reference)
+  , !PreparedInput(thread, epoch, source, target, person, role, device, key, ~reference)
+  , Out(~reference)
+  ]
+
+rule Expire_authorization:
+  [ PendingJoin(thread, epoch, source, target, person, role, device, key, reference) ]
+  --[ AuthorizationExpired(join_control(thread, epoch, source, target, person, role, device, key, reference)) ]->
+  [ ]
+
+// The private index represents an MLS-verified external commit and its signer.
+rule Prepare_external_commit:
+  let control = join_control(thread, epoch, source, target, person, role, device, key, reference)
+  in
+  [ !EndpointKey(thread, person, role, device, key)
+  , !PreparedInput(thread, epoch, source, target, person, role, device, key, reference)
+  , In(reference)
+  , Fr(~result_record), Fr(~proof)
+  ]
+  -->
+  [ !SignedCommit(~proof, control, ~result_record), Out(<~result_record, ~proof>) ]
+
+// Publication checks the same authority and source state in one transition.
+rule Publish_external_join:
+  let source = h(group_info(thread, epoch, roster, record))
+      control = join_control(thread, epoch, source, target, person, role, device, key, reference)
+      successor = group_info(thread, ~next_epoch, target, result_record)
+      receipt = <h(<control, result_record, proof>), h(successor), ~next_epoch>
+  in
+  [ CurrentGroup(epoch, thread, roster, record)
+  , Member(person, thread, role)
+  , DeviceActive(device, thread, person, role, key)
+  , PendingJoin(thread, epoch, source, target, person, role, device, key, reference)
+  , !SignedCommit(proof, control, result_record)
+  , In(<result_record, proof>)
+  , Fr(~next_epoch), Fr(~next_key)
+  ]
+  --[ JoinPublished(thread, person, role, device, control, receipt)
+    , EpochAdvanced(thread, epoch, ~next_epoch)
+    ]->
+  [ !Publication(control, result_record, proof, receipt)
+  , !SuccessorKey(thread, device, ~next_epoch, ~next_key)
+  , Out(successor)
+  ]
+
+rule Other_membership_change:
+  [ CurrentGroup(epoch, thread, roster, record)
+  , Fr(~next_epoch), Fr(~next_roster), Fr(~next_record)
+  ]
+  --[ EpochAdvanced(thread, epoch, ~next_epoch) ]->
+  [ Out(group_info(thread, ~next_epoch, ~next_roster, ~next_record)) ]
+
+rule Return_exact_publication:
+  [ !Publication(control, record, proof, receipt), In(<record, proof>) ]
+  --[ RetryReturned(control, receipt) ]->
+  [ Out(receipt) ]
+
+// Give the network the replacement's successor key for the secrecy check.
+// This rule grants knowledge in the model. It represents no wire message.
+rule Observe_replacement_key:
+  [ !SuccessorKey(thread, device, epoch, key) ]
+  --[ SuccessorKeyKnown(thread, device, epoch) ]->
+  [ Out(key) ]
+
+lemma publication_matches_authorization:
+  "All thread person role device control receipt #publish.
+     JoinPublished(thread, person, role, device, control, receipt) @ publish
+     ==> Ex #grant. JoinAuthorized(control) @ grant & grant < publish"
+
+lemma one_successor_per_source_epoch:
+  "All thread epoch next_a next_b #a #b.
+     EpochAdvanced(thread, epoch, next_a) @ a & EpochAdvanced(thread, epoch, next_b) @ b
+     ==> #a = #b"
+
+lemma publication_requires_live_authority:
+  "All thread person role device control receipt #publish.
+     JoinPublished(thread, person, role, device, control, receipt) @ publish
+     ==> not (Ex #revoke. DeviceRevoked(thread, device) @ revoke & revoke < publish)
+       & not (Ex #remove. ParticipantRemoved(thread, person, role) @ remove & remove < publish)
+       & not (Ex #expire. AuthorizationExpired(control) @ expire & expire < publish)"
+
+lemma retry_returns_exact_publication:
+  "All control receipt #retry.
+     RetryReturned(control, receipt) @ retry
+     ==> Ex thread person role device #publish.
+           JoinPublished(thread, person, role, device, control, receipt) @ publish
+           & publish < retry"
+
+lemma earlier_epoch_content_stays_secret:
+  "All thread epoch key message #earlier.
+     EarlierEpoch(thread, epoch, key, message) @ earlier
+     ==> not (Ex #learn. K(key) @ learn) & not (Ex #read. K(message) @ read)"
+
+lemma human_rejoin_can_retry:
+  exists-trace
+  "Ex thread person device control receipt #publish #retry.
+     JoinPublished(thread, person, 'human', device, control, receipt) @ publish
+     & RetryReturned(control, receipt) @ retry & publish < retry"
+
+lemma agent_rejoin_gets_successor_key:
+  exists-trace
+  "Ex thread person device control old_epoch new_epoch commit_hash record_hash #publish #know.
+     JoinPublished(thread, person, 'agent', device, control, <commit_hash, record_hash, new_epoch>) @ publish
+     & EpochAdvanced(thread, old_epoch, new_epoch) @ publish
+     & SuccessorKeyKnown(thread, device, new_epoch) @ know & publish < know"
+
+end
